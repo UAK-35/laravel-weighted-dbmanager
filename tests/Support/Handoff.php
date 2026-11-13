@@ -1028,6 +1028,10 @@ final class Handoff
             'words' => 'the investigation of why a stopped ECS task refused every database connection on 127.0.0.1:5433: the task definition 39 image `d24c27b3` ships the pgcat supervisor config but not the 17,489,448-byte `/usr/local/bin/pgcat` binary, the older healthy image `23965683` has the 5.99 MB layer with the binary and the `/etc/pgcat` chown, and the entrypoint prints `ALL STARTED` with the pooler FATAL',
             'read' => 'sha256:ecfdcc9abb34a81f29f3cd3fba2c95fbfdb0ab6856048895ab8aa669ffd28536',
         ],
+        'docs/investigations/0009-2026-11-13_inv-reader-window-not-flipped-on-time.md' => [
+            'words' => 'the investigation of why the reader window was not flipped on time on the stopped ECS task 04db0ee8: the only scheduled mechanism is the per-minute db:pgcat-flip, bounded by the 480-second boot window, and the activate_readers/deactivate_readers boundary tasks are not registered because swrr.pgcat.schedule.windows.enabled is unset and defaults to false while the task definition carries no SWRR_* variable, so the pooler went to readers at 17:13:17 by hand instead of at the 17:00 boundary, with the root-owned flip target and its flapping writability warning as the secondary finding',
+            'read' => 'sha256:af47a51accc8563dc6abe18d2cba9d41e338d73703464bbfe80458fc6cf20b0b',
+        ],
         // @pending-descriptions-end
     ];
 

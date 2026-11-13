@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+### Added
+
+- **`docs/investigations/0009-2026-11-13_inv-reader-window-not-flipped-on-time.md` records why a
+  reader window opened and the pooler stayed on the writer.** The only mechanism this deployment
+  registers is the per-minute `db:pgcat-flip`, and `flip_window_seconds` bounds it to a container's
+  first eight minutes; the `activate_readers:` / `deactivate_readers:` boundary tasks that would
+  follow a window are not registered, because `SWRR_PGCAT_WINDOW_FLIP_ENABLED` is `false` there.
+  The pooler moved to readers at 17:13:17 - thirteen minutes after the 17:00 boundary and by hand
+  (`flipped_via: manual`). The record carries both switch values and what each arms, the confirmed
+  variant-copy mechanism behind a flip, and the root-owned flip target whose writability warning
+  flaps.
+
 ## 0.2.0-alpha20 - 2026-11-07
 
 ### Changed
