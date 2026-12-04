@@ -33,7 +33,7 @@ jobs:
     name: PHP ${{ matrix.php }}
 
     steps:
-      - uses: actions/checkout@v6
+    - uses: actions/checkout@v6
       with:
         # Full history: Composer guesses the root package version from tags and
         # branches, and a shallow clone leaves that guess wrong.
