@@ -13,7 +13,7 @@ Three ways in, in the order they win, and only the last one asks:
    immediately — no question — and the rest of the prompt is the subject to report on.
 2. **The marker.** If the prompt **opens** with `/wdm-report`, activate this skill immediately — no
    question — and treat the rest of the prompt as the subject to report on.
-3. **The phrases.** If neither is present but the prompt contains the phrase `create a report`,
+3. **The phrases.** If neither is present but the prompt contains the phrase `create a report`, *output a report*,
    `report the` or `need a report`, ask the user one yes/no question **before doing anything
    else**:
 
