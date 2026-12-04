@@ -97,7 +97,7 @@ jobs:
     name: pgcat pool probe (live)
 
     steps:
-      - uses: actions/checkout@v6
+    - uses: actions/checkout@v6
       with:
         fetch-depth: 0
 
