@@ -1032,6 +1032,10 @@ final class Handoff
             'words' => 'the investigation of why the reader window was not flipped on time on the stopped ECS task 04db0ee8: the only scheduled mechanism is the per-minute db:pgcat-flip, bounded by the 480-second boot window, and the activate_readers/deactivate_readers boundary tasks are not registered because swrr.pgcat.schedule.windows.enabled is unset and defaults to false while the task definition carries no SWRR_* variable, so the pooler went to readers at 17:13:17 by hand instead of at the 17:00 boundary, with the root-owned flip target and its flapping writability warning as the secondary finding',
             'read' => 'sha256:af47a51accc8563dc6abe18d2cba9d41e338d73703464bbfe80458fc6cf20b0b',
         ],
+        'docs/issues/0008-2026-11-13_issue-config-path-unusable-wrong-principal.md' => [
+            'words' => 'the issue of swrr.pgcat.config_path.unusable flapping between unusable and usable again on an unchanged file: is_writable() answers for the calling process, so the root-run flip and exec audits report the root-owned pgcat.toml as writable while php-fpm as www-data reports it unwritable, the same wrong-principal defect recorded for the boot stamp in 0005, with the fix being to judge the rehearsal the flip itself performs and to key the finding by principal',
+            'read' => 'sha256:7158b0db1ea88a2bef5fcc40b86a59aa0e29543b56a99ea5d44013252480dc88',
+        ],
         // @pending-descriptions-end
     ];
 
