@@ -1006,7 +1006,7 @@ final class Handoff
         ],
         '.agents/skills/wdm-report/SKILL.md' => [
             'words' => 'the skill that records a report as a markdown document: an `@wdm-report` mention first, then the `/wdm-report` marker at the prompt\'s opening, then the "Is this an WDM report?" question it asks for the phrases "create a report", "report the" and "need a report" once neither is present — the `NNNN-YYYY-MM-DD_rpt-<slug>.md` name it gives the document, and the folder it files it in',
-            'read' => 'sha256:41ff2ff8dc75389cb53915ccae2cdafaf6d6508b883a0483865ecf1a7d067733',
+            'read' => 'sha256:6969b99b31137c6c7439703b69184003d0f88d018ad96f24617fb81247dbb408',
         ],
         '.agents/skills/wdm-runbook/SKILL.md' => [
             'words' => 'the skill that records a runbook as a markdown document: an `@wdm-runbook` mention first, then the `/wdm-runbook` marker at the prompt\'s opening, then the "Is this an WDM runbook?" question it asks for the phrases "create a runbook" and "create this as a runbook" once neither is present — the `NNNN-YYYY-MM-DD_runbook-<slug>.md` name it gives the document, and the folder it files it in',
@@ -1023,6 +1023,10 @@ final class Handoff
         'docs/reports/0003-2026-11-06_rpt-db-doctor-warnings-encoding.md' => [
             'words' => 'the explanation of two db:doctor --connection-only warnings on a live server, updated with the live ECS task: the doctor\'s positional connection argument defaults to the literal `pgsql`, so a bare run warns about `pgsql` (commented out in the app) while the package follows `pgsql_proxy`, which has two replicas and passes when passed explicitly; the published config predates the `generation` key so newer keys read from defaults; and the `ΓÇö` output is a CP437 console decoding a valid UTF-8 em dash rather than a package encoding fault, with the repairs and the evidence behind each',
             'read' => 'sha256:7fee0040ef176c64aef2b136d1095ca334a646843b476eb459d04c6c35a8c83e',
+        ],
+        'docs/reports/0004-2026-11-13_rpt-ecs-task-failure.md' => [
+            'words' => 'the ECS task failure investigation: the RDS read replica hostname fails to resolve at container boot, so pgcat loads only writer_db_1 and drops reader_db_1, the select 1 on pgsql_proxy then answers "No pool configured for database" and /up returns 500, and the ALB health check stops the task - with the four-step failure chain, the target-group and task-definition evidence, and the recommendations from the replica DNS to the healthy threshold',
+            'read' => 'sha256:342081e73722f81fd9238e5f676849fc55dbf7bf13ec2185cae684eacbff29df',
         ],
         'docs/investigations/0008-2026-11-03_inv-pgcat-binary-missing-image.md' => [
             'words' => 'the investigation of why a stopped ECS task refused every database connection on 127.0.0.1:5433: the task definition 39 image `d24c27b3` ships the pgcat supervisor config but not the 17,489,448-byte `/usr/local/bin/pgcat` binary, the older healthy image `23965683` has the 5.99 MB layer with the binary and the `/etc/pgcat` chown, and the entrypoint prints `ALL STARTED` with the pooler FATAL',
