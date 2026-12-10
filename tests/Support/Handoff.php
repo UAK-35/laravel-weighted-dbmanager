@@ -1040,6 +1040,10 @@ final class Handoff
             'words' => 'the issue of swrr.pgcat.config_path.unusable flapping between unusable and usable again on an unchanged file: is_writable() answers for the calling process, so the root-run flip and exec audits report the root-owned pgcat.toml as writable while php-fpm as www-data reports it unwritable, the same wrong-principal defect recorded for the boot stamp in 0005, with the fix being to judge the rehearsal the flip itself performs and to key the finding by principal',
             'read' => 'sha256:7158b0db1ea88a2bef5fcc40b86a59aa0e29543b56a99ea5d44013252480dc88',
         ],
+        'docs/investigations/0010-2026-12-10_inv-allserversdown-writer-db-restart.md' => [
+            'words' => 'the investigation of the AllServersDown errors after 17:52 UTC on 10 December 2026 on all three tasks of the service: the writer instance lpr-database-4c stopped abruptly mid-checkpoint at 17:51:30 and answered again at 17:58:40, the pooler kept both pools and answered AllServersDown for the writer pool while the reader pool went on serving, the read replica lpr-database-4c-r7 did not restart and only lost and regained replication, and no reboot request, maintenance action or memory and CPU pressure explains it, so the RDS events record the recovery rather than a cause',
+            'read' => 'sha256:66c5e7fd2e579f70269869c89ae0eb64e80b49e17c0f483299baa3810a5b6cd5',
+        ],
         // @pending-descriptions-end
     ];
 

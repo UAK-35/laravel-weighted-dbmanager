@@ -4,6 +4,14 @@
 
 ### Added
 
+- **`docs/investigations/0010-2026-12-10_inv-allserversdown-writer-db-restart.md` records why every
+  pool answered `AllServersDown` for six minutes on 10 December 2026.** The writer instance
+  `lpr-database-4c` stopped at about 17:51:30 and answered again at 17:58:40, so the writer pool had
+  no server to reach and the health check failed on all three tasks of the service. The pooler kept
+  both pools, the read replica did not restart and only lost replication, and no reboot request,
+  maintenance action or memory and CPU pressure explains the failure, so the RDS events record the
+  recovery rather than a cause.
+
 - **`docs/investigations/0009-2026-11-13_inv-reader-window-not-flipped-on-time.md` records why a
   reader window opened and the pooler stayed on the writer.** The only mechanism this deployment
   registers is the per-minute `db:pgcat-flip`, and `flip_window_seconds` bounds it to a container's
