@@ -2988,7 +2988,7 @@ it.
 
 | Tool | Package | Pin | What it is for |
 | --- | --- | --- | --- |
-| `pint` | `laravel/pint` | `1.32.1` | the formatter behind `composer lint`, and the style gate `composer test:lint` runs |
+| `pint` | `laravel/pint` | `1.32.3` | the formatter behind `composer lint`, and the style gate `composer test:lint` runs |
 | `phpstan` | `phpstan/phpstan` | `2.3.1` | static analysis of src/ at the level phpstan.neon.dist asks for |
 | `phpunit` | `phpunit/phpunit` | `11.5.57` | the test runner the suite is written for |
 | `yaml-lint` | `symfony/yaml` | `none` | the linter the gate runs over the workflow YAML |

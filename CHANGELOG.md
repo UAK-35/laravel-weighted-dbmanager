@@ -30,6 +30,14 @@
   variant-copy mechanism behind a flip, and the root-owned flip target whose writability warning
   flaps.
 
+### Fixed
+
+- **`laravel/pint` is pinned at 1.32.3 rather than 1.32.1.** Packagist advisory
+  `PKSA-dsy9-9bhh-pkx6` - arbitrary file write outside the project - affects every release below
+  1.32.2, and Composer refuses to load a package an advisory names, so `composer install` failed
+  on the runner before the check suite could start. The pin is a dev dependency: nothing a
+  consumer installs moves with it.
+
 ## 0.2.0-alpha20 - 2026-11-07
 
 ### Changed

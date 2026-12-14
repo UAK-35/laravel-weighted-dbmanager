@@ -69,7 +69,7 @@
 return [
     'pint' => [
         'package' => 'laravel/pint',
-        'pin' => '1.32.1',
+        'pin' => '1.32.3',
         'entry' => 'vendor/laravel/pint/builds/pint',
         'purpose' => 'the formatter behind `composer lint`, and the style gate `composer test:lint` runs',
     ],
