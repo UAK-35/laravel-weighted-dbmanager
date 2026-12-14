@@ -1044,6 +1044,10 @@ final class Handoff
             'words' => 'the investigation of the AllServersDown errors after 17:52 UTC on 10 December 2026 on all three tasks of the service: the writer instance lpr-database-4c stopped abruptly mid-checkpoint at 17:51:30 and answered again at 17:58:40, the pooler kept both pools and answered AllServersDown for the writer pool while the reader pool went on serving, the read replica lpr-database-4c-r7 did not restart and only lost and regained replication, and no reboot request, maintenance action or memory and CPU pressure explains it, so the RDS events record the recovery rather than a cause',
             'read' => 'sha256:66c5e7fd2e579f70269869c89ae0eb64e80b49e17c0f483299baa3810a5b6cd5',
         ],
+        '.github/workflows/scorecard.yml' => [
+            'words' => 'the OpenSSF Scorecard supply-chain workflow: the three triggers it answers - a push to `main`, the branch-protection rule and a weekly cron - the `read-all` default permissions, the checkout pinned by SHA with `persist-credentials: false`, the pinned scorecard action writing a SARIF file, and the guard that publishes results only when the ref is the repository default branch, which is what the README badge reads',
+            'read' => 'sha256:1531bccd42d58aecd62a76f0a36267bf971488eedd72bc72b4af899878ca145e',
+        ],
         // @pending-descriptions-end
     ];
 

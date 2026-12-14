@@ -4,6 +4,14 @@
 
 ### Added
 
+- **OpenSSF Scorecard analyses the repository, and the README carries its badge.**
+  `.github/workflows/scorecard.yml` runs the analysis on a push to `main`, on the branch-protection
+  event and on a weekly schedule, with `read-all` permissions and a checkout that does not persist
+  credentials; it publishes results to the OpenSSF API only from the default branch, which is what
+  makes the badge a reading rather than a decoration. The README gains that badge beside the
+  Packagist version, download, unstable-version and license ones. Nothing in `src/` or `config/`
+  moves - this is the repository's supply-chain posture rather than the package's behaviour.
+
 - **`docs/investigations/0010-2026-12-10_inv-allserversdown-writer-db-restart.md` records why every
   pool answered `AllServersDown` for six minutes on 10 December 2026.** The writer instance
   `lpr-database-4c` stopped at about 17:51:30 and answered again at 17:58:40, so the writer pool had
