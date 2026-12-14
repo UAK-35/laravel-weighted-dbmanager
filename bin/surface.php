@@ -3,15 +3,16 @@
 declare(strict_types=1);
 
 /**
- * bin/surface.php — the shared half of bin/release.php and bin/inventory.php.
+ * bin/surface.php — the shared half of every bin/ command that reads this package.
  *
  * WHAT A SURFACE IS
  * -----------------
  *   A surface is what a consumer of this package can name: the classes,
  *   interfaces, traits and enums a file declares, and of each one the public
  *   methods, constants, enum cases and properties — plus, for a config file, the
- *   keys it returns and the env vars it reads. Both commands need it: the release
- *   script weighs it against the last tag, and the inventory writes it down.
+ *   keys it returns and the env vars it reads. Every command needs it: the release
+ *   script weighs it against the last tag, bin/blame.php asks whether it holds one
+ *   name, and the inventory writes it down.
  *
  *   The reading is deliberately syntactic, from tokens rather than a semantic
  *   model. A changed parent class is not reported, and a member marked `@internal`
@@ -24,7 +25,8 @@ declare(strict_types=1);
  *     levels      the order patch < minor < breaking that everything compares on
  *     reading     a surface out of the working tree, or out of a tag, via git
  *     diffing     two surfaces compared, and a symbol key turned into a sentence
- *     inventory   files.tsv and methods.tsv: their format, their reader, their writer
+ *     inventory   files.tsv, methods.tsv and surface.tsv: their format, their reader,
+ *                 their writer
  *
  * NO SHEBANG, ON PURPOSE
  * ----------------------
@@ -137,15 +139,27 @@ function relativeTo(string $root, string $path): string
 }
 
 /**
- * The most recent v-prefixed release tag, or null when the repository has none
- * — a fresh package whose first release is still ahead of it.
+ * The most recent v-prefixed release tag that is an **ancestor of HEAD**, or null
+ * when this branch has none — a fresh package whose first release is still ahead
+ * of it.
+ *
+ * Ancestry is the question, not a detail of it: the base is the version the branch
+ * being released actually contains. A tag on a branch HEAD cannot reach is a real
+ * tag and still not one of this line's — reading it as the base measures the bump
+ * against a release this line never made, and the range `vX.Y.Z..HEAD` then walks a
+ * history the tag was never part of.
+ *
+ * `git describe` already reads only reachable tags, which is what makes it the base.
+ * Its fallback did not: `git tag --list` sees every tag in the repository whatever
+ * HEAD can reach, so a branch with no tag of its own took the highest tag anywhere —
+ * including a dev tag cut on a side branch. Both paths now ask the same question.
  */
 function latestTag(string $root): ?string
 {
     $result = git($root, ['describe', '--tags', '--abbrev=0', '--match', 'v[0-9]*']);
 
     if ($result['exit'] !== 0) {
-        $result = git($root, ['tag', '--list', 'v[0-9]*', '--sort=-v:refname']);
+        $result = git($root, ['tag', '--merged', 'HEAD', '--list', 'v[0-9]*', '--sort=-v:refname']);
     }
 
     $tag = trim(strtok($result['output'], "\n") ?: '');
@@ -162,9 +176,11 @@ function latestTag(string $root): ?string
  * of the checkout, so an uncommitted edit cannot be mistaken for a released one.
  *
  * @param callable(string): array<string, string> $parse
+ * @param array<string, list<string>>|null $declaredBy filled in by mergeSurface(), one
+ *        entry per symbol naming the files that declare it, when the caller asks
  * @return array<string, string>
  */
-function taggedSurface(string $root, string $tag, string $directory, callable $parse): array
+function taggedSurface(string $root, string $tag, string $directory, callable $parse, ?array &$declaredBy = null): array
 {
     $listing = git($root, ['ls-tree', '-r', '--name-only', $tag, '--', $directory]);
 
@@ -185,7 +201,7 @@ function taggedSurface(string $root, string $tag, string $directory, callable $p
             continue;
         }
 
-        $surface += $parse($blob['output']);
+        $surface = mergeSurface($surface, $parse($blob['output']), $path, $declaredBy);
     }
 
     return $surface;
@@ -195,9 +211,11 @@ function taggedSurface(string $root, string $tag, string $directory, callable $p
  * The surface of a directory as it sits on disk.
  *
  * @param callable(string): array<string, string> $parse
+ * @param array<string, list<string>>|null $declaredBy filled in by mergeSurface(), one
+ *        entry per symbol naming the files that declare it, when the caller asks
  * @return array<string, string>
  */
-function workingSurface(string $directory, callable $parse): array
+function workingSurface(string $directory, callable $parse, ?array &$declaredBy = null): array
 {
     $surface = [];
 
@@ -208,7 +226,48 @@ function workingSurface(string $directory, callable $parse): array
             continue;
         }
 
-        $surface += $parse($content);
+        $surface = mergeSurface($surface, $parse($content), $path, $declaredBy);
+    }
+
+    return $surface;
+}
+
+/**
+ * One file's surface folded into another's — the map's `+=`, with the collision said out
+ * loud when the caller asks for it.
+ *
+ * The surface is keyed by name, so a name two files declare is one entry here and the
+ * first file read is the one it came from. That is right for the map, and it is silent in
+ * a way that matters, because the two declarations are not always the same thing: a config
+ * key read by two files is `timezone` in one file and `timezone` in the next, one entry in
+ * this surface, and two distinct keys at runtime — `app.timezone` and `db-manager.timezone`.
+ * A change to the second file's key is then a change the tag diff cannot see: the name is
+ * still in both surfaces, from the file that did not change.
+ *
+ * So the drop is *reported* rather than left implicit, and the caller decides how loudly.
+ * The weighing turns it into a plan note, because the surface it diffs is the surface this
+ * narrows; `bin/blame.php` asks about the names it was given, and `bin/inventory.php` passes
+ * nothing and reads the map alone. The inventory is the one artefact that keeps both: its
+ * rows carry the file, so a symbol two files declare is two rows there, which is why the
+ * note can point at it.
+ *
+ * @param array<string, list<string>>|null $declaredBy out: symbol => the files declaring it,
+ *        one entry per symbol the merge saw. Collisions are the entries with two or more,
+ *        which is what the caller filters for — recording the single-file case too is what
+ *        lets the report name the file that *won*, not merely the ones that lost.
+ */
+function mergeSurface(array $surface, array $declares, string $path, ?array &$declaredBy): array
+{
+    foreach ($declares as $symbol => $description) {
+        if ($declaredBy !== null) {
+            $declaredBy[$symbol] = [...($declaredBy[$symbol] ?? []), $path];
+        }
+
+        if (array_key_exists($symbol, $surface)) {
+            continue;
+        }
+
+        $surface[$symbol] = $description;
     }
 
     return $surface;
@@ -455,12 +514,34 @@ function visibilityBefore(array $tokens, int $index, bool $explicitOnly = false)
                     $readonly = true;
 
                     continue 2;
+                case T_STRING:
+                case T_ARRAY:
+                case T_CALLABLE:
+                case T_NAME_QUALIFIED:
+                case T_NAME_FULLY_QUALIFIED:
+                case T_NAME_RELATIVE:
+                    // A declared type sits between the visibility and the variable it
+                    // modifies — `public string $label`, `private Foo $dep` — both in a class
+                    // body and in a property promoted through a constructor's parameter list.
+                    // Walking past it is what makes a *typed* property a member of the
+                    // surface: the walk used to stop at the type name, so every property that
+                    // declared one was invisible, to the tag diff as well as to the
+                    // inventory. Nothing else can stand between a visibility and a variable,
+                    // so this cannot walk past the member it started in.
+                    continue 2;
                 default:
                     return $readonly ? 'public' : null;
             }
         }
 
         if (trim($token) === '') {
+            continue;
+        }
+
+        // The punctuation of a nullable, union or intersection type: `public ?string $label`,
+        // `public int|string $x`. Reachable from a variable for the same reason a type name
+        // is — there is nothing else it can be.
+        if ($token === '?' || $token === '|' || $token === '&') {
             continue;
         }
 
@@ -580,7 +661,13 @@ function parameterShape(array $tokens, int $index): string
             continue;
         }
 
-        if ($text === ',' && $nested === 0) {
+        // The list is nesting level one — the opening parenthesis set it — so a comma that
+        // separates two arguments is the one at *that* level. Comparing against zero instead
+        // read every list as a single part: `1/1` for a method whose every argument was
+        // required, and for one with a default anywhere `0/1`, so the count this string exists
+        // to carry said nothing about the arguments and `describeChange()`'s "needs N required
+        // arguments" was a sentence about a number that never moved.
+        if ($text === ',' && $nested === 1) {
             $parts[] = $current;
             $current = '';
 
@@ -605,7 +692,10 @@ function parameterShape(array $tokens, int $index): string
         $required += str_contains($part, '=') ? 0 : 1;
     }
 
-    return sprintf('%d/%d %s', $required, count($shape), implode(',', $shape));
+    // One argument per part, so the separator is this function's own rather than whatever
+    // spacing the source happened to have after each comma: `, ` reads the same however the
+    // declaration was wrapped.
+    return sprintf('%d/%d %s', $required, count($shape), implode(', ', $shape));
 }
 
 /**
@@ -951,7 +1041,7 @@ function classKind(string $description): string
 // ─────────────────────────────────────────────────────────────────────────────
 
 /**
- * Two files at the package root, both TSV, both with the same shape: a comment
+ * Three files at the package root, all TSV, all with the same shape: a comment
  * saying what it is and which tag it describes, a comment naming the columns, then
  * one record per line.
  *
@@ -965,14 +1055,18 @@ function classKind(string $description): string
  * than believed — an inventory in step with the tree cannot witness a change, and
  * that is the only thing it is for.
  *
- * @return array{files: string, methods: string}
+ * The three are named once, in `derivedFiles()`, and read out of it here: the readers that want a
+ * path and the writers that produce one are then the same list, so a file cannot be renamed for one
+ * of them and not the other.
+ *
+ * @return array{files: string, methods: string, surface: string}
  */
 function inventoryPaths(string $root): array
 {
-    return [
-        'files' => $root . '/files.tsv',
-        'methods' => $root . '/methods.tsv',
-    ];
+    /** @var array{files: string, methods: string, surface: string} $paths */
+    $paths = derivedFiles($root)['inventory']['files'];
+
+    return $paths;
 }
 
 /**
@@ -982,6 +1076,38 @@ function inventoryPaths(string $root): array
 function inventoryTag(string $root): string
 {
     return latestTag($root) ?? '(no tag)';
+}
+
+/**
+ * The tag a ref describes: the ref's own name when it is a tag, the release tag on the
+ * commit it resolves to when it is not, and `(no tag)` when neither holds.
+ *
+ * The ref itself is asked first, so `--at=v0.2.0` stamps `v0.2.0` whatever else points
+ * at that commit; a commit named by sha, a branch or `HEAD~3` is asked second, so the
+ * rows of a tagged tree are still attributed to its release rather than to the way the
+ * caller happened to name it. Anything else names no release, which is what a stamp of
+ * `(no tag)` says — the same thing the working-tree reader says about a tree with no tag
+ * at all, and the value the weighing compares against.
+ *
+ * The pattern is `v[0-9]*`, the one `latestTag()` reads with: a tag that is not a release
+ * this package numbers is not a release to stamp a record with, however useful it is to
+ * name one on the command line.
+ */
+function inventoryTagAt(string $root, string $ref): string
+{
+    if (git($root, ['rev-parse', '-q', '--verify', 'refs/tags/' . $ref])['exit'] === 0) {
+        return $ref;
+    }
+
+    $described = git($root, ['describe', '--tags', '--exact-match', '--match', 'v[0-9]*', $ref]);
+
+    if ($described['exit'] !== 0) {
+        return '(no tag)';
+    }
+
+    $tag = trim(strtok($described['output'], "\n") ?: '');
+
+    return $tag === '' ? '(no tag)' : $tag;
 }
 
 /**
@@ -1001,27 +1127,139 @@ function inventoryCovers(string $root): array
 }
 
 /**
- * The rows the two files hold, read off the working tree: the files the package
- * ships and the public methods they declare.
+ * The rows the inventory holds for the working tree. Thin on purpose: the body is
+ * `inventoryRows()`, so this reader and the ref reader below cannot describe one tree
+ * two ways.
+ *
+ * @return array{files: list<array{name: string, path: string, symbol: string}>, methods: list<array{method: string, file: string, class: string, signature: string}>, surface: list<array{kind: string, symbol: string, file: string}>}
+ */
+function inventoryRecords(string $root): array
+{
+    $sources = [];
+
+    foreach (inventoryCovers($root) as $path) {
+        $source = @file_get_contents($root . '/' . $path);
+
+        if ($source !== false) {
+            $sources[$path] = $source;
+        }
+    }
+
+    return inventoryRows($sources);
+}
+
+/**
+ * The same three lists for a ref — a tag, a branch or a commit — read out of git rather
+ * than out of the checkout.
+ *
+ * This is what lets a tag with no written record be backfilled: the rows come from the
+ * tree git holds for that ref, so they describe what that release published rather than
+ * what the checkout happens to hold now. The stamp comes from the same ref, which is what
+ * makes the pair right by construction: a hand regeneration of a moved-on tree stamped
+ * with the latest tag describes neither tree, and every rule about a stamp exists to
+ * refuse exactly that.
+ *
+ * An uncommitted edit is invisible here for the reason `taggedSurface()` reads the object
+ * store as well: it is not something a release shipped, and describing it under a tag's
+ * name is the mistake the stamp is for.
+ *
+ * @return array{files: list<array{name: string, path: string, symbol: string}>, methods: list<array{method: string, file: string, class: string, signature: string}>, surface: list<array{kind: string, symbol: string, file: string}>}
+ */
+function refInventoryRecords(string $root, string $ref): array
+{
+    return inventoryRows(refSources($root, $ref));
+}
+
+/**
+ * The files the inventory reads as a ref holds them: relative path => bytes, in the shape
+ * `inventoryCovers()` builds for the working tree.
+ *
+ * `ls-tree` then a `show` per file, the two calls `taggedSurface()` makes — and, like it,
+ * a listing that fails (a ref this repository does not have) is no sources at all rather
+ * than an error here: the caller answers for the ref before it asks, because an empty tree
+ * written as an empty inventory is the one outcome worse than a refusal.
+ *
+ * A path under a dot-directory is skipped because `phpFilesUnder()` never descends into
+ * one for the working tree: two readers that disagreed about which files a tree holds
+ * would describe one tree two ways, and the whole point of the second reader is that the
+ * two answer the same question about different trees.
+ *
+ * @return array<string, string>
+ */
+function refSources(string $root, string $ref): array
+{
+    $listing = git($root, ['ls-tree', '-r', '--name-only', $ref, '--', 'src', 'config']);
+
+    if ($listing['exit'] !== 0) {
+        return [];
+    }
+
+    $sources = [];
+
+    foreach (lines($listing['output']) as $path) {
+        if (!inventoryReads($path)) {
+            continue;
+        }
+
+        $blob = git($root, ['show', $ref . ':' . $path]);
+
+        if ($blob['exit'] === 0) {
+            $sources[$path] = $blob['output'];
+        }
+    }
+
+    ksort($sources);
+
+    return $sources;
+}
+
+/**
+ * Whether the inventory reads a path at all: a `.php` file that is not under a
+ * dot-directory. The working-tree reader skips the directory and so does the ref reader.
+ */
+function inventoryReads(string $path): bool
+{
+    if (!str_ends_with($path, '.php')) {
+        return false;
+    }
+
+    $segments = explode('/', $path);
+    array_pop($segments);
+
+    foreach ($segments as $segment) {
+        if (str_starts_with($segment, '.')) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+/**
+ * The rows one set of sources produces: the files the package ships, the public methods
+ * they declare, and everything else a consumer can name — config keys, env vars, public
+ * constants, enum cases and public properties.
  *
  * The `symbol` column is what stops a file rename from being mistaken for a move:
  * under PSR-4 the path and the class name are one fact, so a path that changed
  * while its symbol did not is the only kind of move that costs a consumer nothing.
  *
- * @return array{files: list<array{name: string, path: string, symbol: string}>, methods: list<array{method: string, file: string, class: string, signature: string}>}
+ * The third list is the one that exists for a tree with no tag to diff against. A
+ * tag diff needs two tags and a method's removal is visible to it; a config key or a
+ * constant removed since the inventory was written is visible to nothing but this,
+ * because the public-API signal compares the tree to a tag and has no "before" of its
+ * own when there is none.
+ *
+ * @param array<string, string> $sources relative path => bytes
+ * @return array{files: list<array{name: string, path: string, symbol: string}>, methods: list<array{method: string, file: string, class: string, signature: string}>, surface: list<array{kind: string, symbol: string, file: string}>}
  */
-function inventoryRecords(string $root): array
+function inventoryRows(array $sources): array
 {
     $files = [];
     $methods = [];
+    $named = [];
 
-    foreach (inventoryCovers($root) as $path) {
-        $source = @file_get_contents($root . '/' . $path);
-
-        if ($source === false) {
-            continue;
-        }
-
+    foreach ($sources as $path => $source) {
         $surface = fileSurface($source);
         $symbol = '(none)';
 
@@ -1049,13 +1287,35 @@ function inventoryRecords(string $root): array
                 'signature' => $description,
             ];
         }
+
+        // The rest of the surface: constants, enum cases and public properties, and —
+        // for a config file — the keys it returns and the env vars it reads. The
+        // parser already spells each one as `kind:name`, which is why a row is stored
+        // as its two halves rather than as the key.
+        $namedWith = $surface;
+
+        if (str_starts_with($path, 'config/')) {
+            $namedWith += configSurface($source);
+        }
+
+        foreach (array_keys($namedWith) as $key) {
+            [$kind, $name] = array_pad(explode(':', $key, 2), 2, $key);
+
+            if (in_array($kind, ['const', 'case', 'property', 'config', 'env'], true)) {
+                $named[] = ['kind' => $kind, 'symbol' => $name, 'file' => $path];
+            }
+        }
     }
 
     usort($files, static fn (array $a, array $b): int => $a['path'] <=> $b['path']);
 
     usort($methods, static fn (array $a, array $b): int => [$a['class'], $a['method']] <=> [$b['class'], $b['method']]);
 
-    return ['files' => $files, 'methods' => $methods];
+    // Grouped by kind and alphabetical inside it, so a diff shows one removal in one
+    // place rather than a file's worth of context around it.
+    usort($named, static fn (array $a, array $b): int => [$a['kind'], $a['symbol'], $a['file']] <=> [$b['kind'], $b['symbol'], $b['file']]);
+
+    return ['files' => $files, 'methods' => $methods, 'surface' => $named];
 }
 
 /**
@@ -1081,56 +1341,318 @@ function renderInventory(string $file, string $tag, array $columns, array $rows)
 }
 
 /**
- * The inventory as it should be for this tree and stamp: both files' bytes, and
+ * The inventory as it should be for this tree and stamp: every file's bytes, and
  * how many rows each holds.
  *
- * @return array{files: string, methods: string, count: array{files: int, methods: int}}
+ * The rows can be handed in — that is how a run describing a ref rather than the checkout
+ * reaches the one renderer and the one comparison — and are read off the working tree
+ * when they are not, which is what every caller but that one wants.
+ *
+ * @param array{files: list<array{name: string, path: string, symbol: string}>, methods: list<array{method: string, file: string, class: string, signature: string}>, surface: list<array{kind: string, symbol: string, file: string}>}|null $records
+ * @return array{files: string, methods: string, surface: string, count: array{files: int, methods: int, surface: int}}
  */
-function inventoryDocument(string $root, string $tag): array
+function inventoryDocument(string $root, string $tag, ?array $records = null): array
 {
-    $records = inventoryRecords($root);
+    $records ??= inventoryRecords($root);
 
     return [
         'files' => renderInventory('files.tsv', $tag, ['name', 'path', 'symbol'], $records['files']),
         'methods' => renderInventory('methods.tsv', $tag, ['method', 'file', 'class', 'signature'], $records['methods']),
-        'count' => ['files' => count($records['files']), 'methods' => count($records['methods'])],
+        'surface' => renderInventory('surface.tsv', $tag, ['kind', 'symbol', 'file'], $records['surface']),
+        'count' => [
+            'files' => count($records['files']),
+            'methods' => count($records['methods']),
+            'surface' => count($records['surface']),
+        ],
     ];
 }
 
 /**
- * The one place the two files are compared and written, so both commands agree on
- * what "out of step" means: the bytes on disk against the bytes this tree and
- * stamp produce, carriage returns normalised away first.
+ * Every file this package derives from its own record, as one list — which is the whole of what
+ * this function is for.
  *
- * The stamp is part of the comparison on purpose. A stamp that names a different
- * release is how a file written at the wrong moment is caught, and it is the one
- * difference that must never be waved through.
+ * WHY ONE LIST
+ * ------------
+ *   Four files are derived, and the list is the only place any of them is named. That was not true:
+ *   the paths lived here and the writer beside them, but the release named the same files again in
+ *   its staging list and again in its notes, and the page rendered from the record was a function
+ *   the record's own writer had never heard of. This is not tidiness. `v0.2.0-alpha2` rewrote the
+ *   three records and left `API.md` describing the release before it, because the page was the one
+ *   artefact nothing in the record's path named: the guard on the committed page went red on the
+ *   release commit itself and a follow-up commit re-rendered it by hand. A file named once is a file
+ *   no caller can half-know about, so this writer, the check beside it, the release's notes and the
+ *   files the release commits all read this list, and a fifth derived artefact is a row here rather
+ *   than a search through the callers that used to each know one of them.
  *
- * @return array{current: bool, written: bool, count: array{files: int, methods: int}}
+ * WHAT A ROW IS
+ * -------------
+ *   label      what a plan and a release note call it — one row per artefact, not per file
+ *   from       `tree` when its rows come from the tree being described, `record` when it is
+ *              rendered from the record on disk
+ *   files      the file names it writes, each mapped to the key its renderer answers with
+ *   render     the bytes for those keys, from the tag and the rows
+ *   describe   the one line it reports itself with: what it holds, and the tag it names
+ *   note       the release's note for it, with the describe line filled in
+ *   written_by the commands that write it, named as `derivedWriters()` names them
+ *
+ * WHO WRITES EACH
+ * ---------------
+ *   The second question a reader of this list has — after "what is derived?" — is "with which
+ *   command do I refresh it?", and it used to be answerable only by reading three programs:
+ *   `bin/release.php` wrote all four, `bin/inventory.php` wrote the record and (since the page
+ *   joined the list) the page, and `bin/api.php` wrote the page alone. That split is real and worth
+ *   keeping — a hand run of `bin/api.php` must not touch the record it reads, and a run against a
+ *   ref must not touch a page it has no rows for — but it was declared nowhere, so a fifth artefact
+ *   could be added to this list and never be written by the command a reader would reach for, with
+ *   nothing saying which that was. So each row names its writers, and each writer reads its rows:
+ *   `syncDerived()` takes the command it is writing for and refuses a name that is not in
+ *   `derivedWriters()`, `bin/api.php` refuses to write a page whose row does not name it, and the
+ *   declaration is what the plan, the notes and the staging list are computed from rather than
+ *   something they restate. Dropping a command from a row stops that command writing the file, which
+ *   is the one way this declaration can be wrong loudly rather than quietly.
+ *
+ * The order is the writing order and it is a dependency rather than a preference: the page reads the
+ * record on disk, so a page rendered before the record it describes is the state this prevents.
+ *
+ * `from` is also what a run against a ref turns on. `--at=REF` describes another tree, and a page
+ * describes the record a checkout ships — so rows read out of git leave the page alone, which is the
+ * rule rather than a special case: the page's rows are the record on disk, and a ref's are not.
+ *
+ * @return array<string, array{label: string, from: string, files: array<string, string>, render: callable, describe: callable, note: string, written_by: list<string>}>
  */
-function syncInventory(string $root, string $tag, bool $write = true): array
+function derivedFiles(string $root): array
 {
-    $document = inventoryDocument($root, $tag);
-    $paths = inventoryPaths($root);
+    return [
+        // The record: the files the weighing reads and the only ones a ref's rows can describe.
+        'inventory' => [
+            'label' => 'inventory',
+            'from' => 'tree',
+            'written_by' => ['release', 'inventory'],
+            'files' => [
+                'files' => $root . '/files.tsv',
+                'methods' => $root . '/methods.tsv',
+                'surface' => $root . '/surface.tsv',
+            ],
+            'render' => static function (array $context): array {
+                $document = inventoryDocument($context['root'], $context['tag'], $context['records']);
 
+                return [
+                    'files' => $document['files'],
+                    'methods' => $document['methods'],
+                    'surface' => $document['surface'],
+                ];
+            },
+            'describe' => static function (array $context): string {
+                $counts = inventoryDocument($context['root'], $context['tag'], $context['records'])['count'];
+
+                return sprintf(
+                    '%d file(s), %d method(s), %d key(s)/member(s), described as %s',
+                    $counts['files'],
+                    $counts['methods'],
+                    $counts['surface'],
+                    $context['tag'],
+                );
+            },
+            'note' => 'inventory refreshed — %s',
+        ],
+
+        // The page, rendered from the record on disk rather than from the rows in hand: that is
+        // what makes it describe the record a checkout has, and what a ref's rows are not.
+        'api' => [
+            'label' => 'api page',
+            'from' => 'record',
+            'written_by' => ['release', 'inventory', 'api'],
+            'files' => ['api' => $root . '/API.md'],
+            'render' => static function (array $context): array {
+                apiRenderer();
+
+                return ['api' => apiReport($context['root'])];
+            },
+            'describe' => static function (array $context): string {
+                apiRenderer();
+
+                return sprintf(
+                    '%d class(es), %d public method(s), described as %s',
+                    count(apiClasses($context['records']['files'], $context['records']['methods'])),
+                    count($context['records']['methods']),
+                    $context['tag'],
+                );
+            },
+            'note' => 'API.md re-rendered — %s',
+        ],
+    ];
+}
+
+/**
+ * The commands that write derived files, and what each is called — the other half of the
+ * declaration above, in the same place as it.
+ *
+ * A row names its writers with these keys and nothing else, so the names are one vocabulary rather
+ * than three spellings: a writer is looked up here before it is trusted, and `derivedBy()` answers
+ * with the rows that name it. The label is what a refusal says, because a reader who has just been
+ * told a command may not write a file needs the command's name rather than its key.
+ *
+ * @return array<string, string> key as a row writes it → the command, as a path a reader can run
+ */
+function derivedWriters(): array
+{
+    return [
+        'release' => 'bin/release.php',
+        'inventory' => 'bin/inventory.php',
+        'api' => 'bin/api.php',
+    ];
+}
+
+/**
+ * The rows one command writes, in the list's order — the whole of what that command may write.
+ *
+ * Every writer reaches its artefacts through this rather than through `derivedFiles()`: a writer
+ * that asked for the whole list would write files its row does not name it for, which is the fault
+ * the declaration exists to make visible, and a writer that asked for its rows by name would be
+ * restating the table it is supposed to read. The command is validated, so a misspelling is a
+ * refusal rather than an empty list that writes nothing and reports success.
+ *
+ * @return array<string, array{label: string, from: string, files: array<string, string>, render: callable, describe: callable, note: string, written_by: list<string>}>
+ */
+function derivedBy(string $writer, string $root): array
+{
+    if (!array_key_exists($writer, derivedWriters())) {
+        throw new RuntimeException(sprintf(
+            '%s is not a writer of derived files — %s are, in bin/surface.php',
+            $writer,
+            implode(', ', array_keys(derivedWriters())),
+        ));
+    }
+
+    return array_filter(
+        derivedFiles($root),
+        static fn (array $artefact): bool => in_array($writer, $artefact['written_by'], true),
+    );
+}
+
+/**
+ * The page's renderer, loaded where it is needed rather than at the top of this file.
+ *
+ * `bin/api.php` requires this file, so requiring it back at load time would be a cycle; requiring it
+ * inside the one artefact that renders the page is not, and its CLI is behind its own guard
+ * (`apiInvoked()`), so loading it runs nothing.
+ */
+function apiRenderer(): void
+{
+    require_once __DIR__ . '/api.php';
+}
+
+/**
+ * The one function that renders, compares and writes the derived files one command writes, in the
+ * order the list gives: the record first, then what is rendered from it.
+ *
+ * The command is an argument rather than an assumption, and it is what selects the files: the rows
+ * are `derivedBy($writer, …)`, so a file whose row does not name this command is one this run
+ * cannot write and cannot be asked about. That is the declaration being read rather than restated —
+ * the release writes all four because all four name it, and a run of `bin/inventory.php` that could
+ * not write the page it refreshes would be a row edited, not a branch here.
+ *
+ * It stops at the first artefact it cannot write. A release that cannot write the record must not
+ * publish a page rendered from the record it failed to write, and the failure has to name that
+ * artefact's files rather than every file in the list — the rest were never reached, and naming them
+ * would send a reader to a file the run had not got to.
+ *
+ * The stamp is part of the comparison on purpose: a file that names another release is the one
+ * difference that must never be waved through, and it is how a file written at the wrong moment is
+ * caught. The comparison is a read, so `--check` and a plan see the same answer the writer does.
+ *
+ * @param array{files: list<array{name: string, path: string, symbol: string}>, methods: list<array{method: string, file: string, class: string, signature: string}>, surface: list<array{kind: string, symbol: string, file: string}>}|null $records the rows to write, or null for the working tree's — which also decides what is in scope, because a ref's rows are another tree's and a page describes this one (see derivedFiles())
+ * @param string $writer the command writing — a key of derivedWriters() — which decides the rows, and is how a file it does not write is one it cannot report on
+ * @return array{current: bool, written: bool, files: array<string, string>, rows: array<string, string>, wrote: list<string>, refused: array<string, string>, failed: list<string>, differs: array<string, array{on_disk: string|null, expected: string|null, refused?: string}>}
+ */
+function syncDerived(string $root, string $tag, bool $write, ?array $records, string $writer): array
+{
+    $context = [
+        'root' => $root,
+        'tag' => $tag,
+        'records' => $records ?? inventoryRecords($root),
+    ];
+
+    $files = [];
+    $rows = [];
+    $wrote = [];
+    $refused = [];
+    $differs = [];
     $current = true;
 
-    foreach (['files', 'methods'] as $file) {
-        $onDisk = @file_get_contents($paths[$file]);
+    foreach (derivedBy($writer, $root) as $key => $artefact) {
+        if ($records !== null && $artefact['from'] === 'record') {
+            continue;
+        }
 
-        if ($onDisk === false || str_replace(["\r\n", "\r"], "\n", $onDisk) !== $document[$file]) {
+        // A renderer that refuses is a file that cannot be written and cannot be current, and it is
+        // not an exception here: the page cannot be rendered from a record that is not there, which
+        // is one of the states `--check` exists to report, so the refusal is a verdict. The caller
+        // decides what it means — a check reports it, a writer refuses over it — and every file of
+        // the artefact is out of step, with the renderer's own sentence as the difference.
+        try {
+            $bytes = $artefact['render']($context);
+        } catch (RuntimeException $error) {
             $current = false;
+            $refused[$key] = $error->getMessage();
+
+            foreach ($artefact['files'] as $name => $path) {
+                $files[basename($path)] = $path;
+                $differs[basename($path)] = ['on_disk' => null, 'expected' => null, 'refused' => $error->getMessage()];
+            }
+
+            continue;
+        }
+
+        $rows[$key] = $artefact['describe']($context);
+
+        foreach ($artefact['files'] as $name => $path) {
+            $files[basename($path)] = $path;
+
+            $onDisk = @file_get_contents($path);
+            $normalised = $onDisk === false ? null : str_replace(["\r\n", "\r"], "\n", $onDisk);
+
+            if ($normalised === $bytes[$name]) {
+                continue;
+            }
+
+            $current = false;
+            $differs[basename($path)] = ['on_disk' => $normalised, 'expected' => $bytes[$name]];
+
+            // Written when it is out of step, and only then: a file that already holds these bytes
+            // is written by nobody, so a run that changed nothing writes nothing. The failure
+            // names the whole artefact rather than the one file, because the group is what a writer
+            // writes and what a caller refuses over — "./files.tsv / methods.tsv / surface.tsv" is
+            // one sentence, and a run that cannot write the record has not written the record.
+            if ($write && @file_put_contents($path, $bytes[$name]) === false) {
+                return [
+                    'current' => $current,
+                    'written' => false,
+                    'files' => $files,
+                    'rows' => $rows,
+                    'wrote' => $wrote,
+                    'refused' => $refused,
+                    'failed' => array_values($artefact['files']),
+                    'differs' => $differs,
+                ];
+            }
+        }
+
+        if ($write) {
+            $wrote[] = $key;
         }
     }
 
-    if (!$write) {
-        return ['current' => $current, 'written' => false, 'count' => $document['count']];
-    }
-
-    $written = file_put_contents($paths['files'], $document['files']) !== false
-        && file_put_contents($paths['methods'], $document['methods']) !== false;
-
-    return ['current' => $current, 'written' => $written, 'count' => $document['count']];
+    return [
+        'current' => $current,
+        'written' => true,
+        'files' => $files,
+        'rows' => $rows,
+        'wrote' => $wrote,
+        'refused' => $refused,
+        'failed' => [],
+        'differs' => $differs,
+    ];
 }
 
 /**
@@ -1142,10 +1664,22 @@ function syncInventory(string $root, string $tag, bool $write = true): array
  * carriage returns, and a `\r` left on the last cell would make two identical rows
  * compare unequal.
  *
+ * A path that is not a regular file is not an inventory and reads as `null`. The guard is
+ * `is_file()` rather than the read's own failure because `file_get_contents()` on a directory
+ * is not portable — `false` on one platform, an empty string on another — and the empty string
+ * is the one that lies: it decodes as a *present* record with no rows and no stamp, which is
+ * the state `inventorySignal()` calls a record that has lost a file and refuses a release
+ * over. A directory sitting where the record goes is something whose write will fail and name
+ * every file; it is not a record.
+ *
  * @return array{stamp: string, columns: list<string>, rows: list<array<string, string>>}|null
  */
 function readInventory(string $path): ?array
 {
+    if (!is_file($path)) {
+        return null;
+    }
+
     $raw = @file_get_contents($path);
 
     if ($raw === false) {
@@ -1187,6 +1721,74 @@ function readInventory(string $path): ?array
 }
 
 /**
+ * Two inventories' config keys, env vars, constants, enum cases and public
+ * properties, compared as symbols.
+ *
+ * The same two rules `surfaceDiff()` applies to a live surface, applied to two
+ * written-down ones instead: a row that disappeared is breaking, and one that
+ * appeared is a minor. A row cannot change shape — its kind is the row — so there is
+ * no third case, which is why these rows are stored as a kind and a name rather than
+ * as the description `surfaceDiff()` would have to compare.
+ *
+ * This is the half of the inventory that answers to a tree with no tag at all. The
+ * public-API signal diffs two tags, so with one tag there is nothing for it to see a
+ * removal in; a stored row is its own "before".
+ *
+ * The `file` column is not part of the identity, and that is a decision with a cost: a
+ * config key two files return is two rows on disk and one name here, so a key dropped from
+ * the second file is a change this verdict cannot see — the name is still declared by the
+ * first, and here that is all a name is. The file is not folded away on purpose; the
+ * dropped row is still in `surface.tsv`, which is why the plan says the collision out loud
+ * rather than leaning on a verdict that cannot carry it.
+ *
+ * @param list<array<string, string>> $stored the `surface.tsv` rows as the last release wrote them
+ * @param list<array{kind: string, symbol: string, file: string}> $current the rows for the tree now
+ * @return array{severity: string, evidence: list<string>}
+ */
+function surfaceRowDiff(array $stored, array $current): array
+{
+    $before = [];
+
+    foreach ($stored as $row) {
+        if (($row['kind'] ?? '') !== '' && ($row['symbol'] ?? '') !== '') {
+            $before[$row['kind'] . ':' . $row['symbol']] = true;
+        }
+    }
+
+    $after = [];
+
+    foreach ($current as $row) {
+        $after[$row['kind'] . ':' . $row['symbol']] = true;
+    }
+
+    $severity = 'patch';
+    $evidence = [];
+
+    foreach (array_keys($before) as $key) {
+        if (array_key_exists($key, $after)) {
+            continue;
+        }
+
+        $severity = 'breaking';
+        $evidence[] = 'removed ' . describeSymbol($key);
+    }
+
+    foreach (array_keys($after) as $key) {
+        if (array_key_exists($key, $before)) {
+            continue;
+        }
+
+        if (severityRank('minor') > severityRank($severity)) {
+            $severity = 'minor';
+        }
+
+        $evidence[] = 'added ' . describeSymbol($key);
+    }
+
+    return ['severity' => $severity, 'evidence' => $evidence];
+}
+
+/**
  * The inventory's verdict on the working tree, weighed exactly as the tag diff
  * weighs a surface.
  *
@@ -1197,8 +1799,12 @@ function readInventory(string $path): ?array
  * A method's stored signature is what catches the breaking kind a name alone
  * cannot see: a required argument that was not there before.
  *
- * @param array{files: array{stamp: string, columns: list<string>, rows: list<array<string, string>>}|null, methods: array{stamp: string, columns: list<string>, rows: list<array<string, string>>}|null} $stored
- * @param array{files: list<array{name: string, path: string, symbol: string}>, methods: list<array{method: string, file: string, class: string, signature: string}>} $current
+ * The rows that are neither files nor methods are weighed by `surfaceRowDiff()`,
+ * which is where a config key or a constant removed since the last release is
+ * witnessed — by nothing else at all when the tree carries no tag.
+ *
+ * @param array{files: array{stamp: string, columns: list<string>, rows: list<array<string, string>>}|null, methods: array{stamp: string, columns: list<string>, rows: list<array<string, string>>}|null, surface: array{stamp: string, columns: list<string>, rows: list<array<string, string>>}|null} $stored
+ * @param array{files: list<array{name: string, path: string, symbol: string}>, methods: list<array{method: string, file: string, class: string, signature: string}>, surface: list<array{kind: string, symbol: string, file: string}>} $current
  * @return array{severity: string, evidence: list<string>}
  */
 function diffInventory(array $stored, array $current): array
@@ -1322,6 +1928,14 @@ function diffInventory(array $stored, array $current): array
 
         $evidence[] = "added public method {$key}()";
     }
+
+    $named = surfaceRowDiff($stored['surface']['rows'] ?? [], $current['surface']);
+
+    if (severityRank($named['severity']) > severityRank($severity)) {
+        $severity = $named['severity'];
+    }
+
+    $evidence = [...$evidence, ...$named['evidence']];
 
     return ['severity' => $severity, 'evidence' => $evidence];
 }

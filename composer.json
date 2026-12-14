@@ -37,10 +37,11 @@
         "symfony/process": "^7.2"
     },
     "require-dev": {
-        "laravel/pint": "^1.25",
+        "brianium/paratest": "7.*",
+        "laravel/pint": "1.32.3",
         "orchestra/testbench": "^10.0",
-        "phpstan/phpstan": "^2.0",
-        "phpunit/phpunit": "^11.5"
+        "phpstan/phpstan": "2.3.1",
+        "phpunit/phpunit": "11.5.57"
     },
     "suggest": {
         "ext-redis": "Required by RedisAtomicStateStore when using the phpredis client",
@@ -63,31 +64,26 @@
         "preferred-install": "dist",
         "allow-plugins": {
             "pestphp/pest-plugin": true
-        }
+        },
+        "process-timeout": 1800
     },
     "extra": {
         "laravel": {
             "providers": []
         },
         "branch-alias": {
-            "dev-dev": "0.0.x-dev",
-            "dev-main": "0.0.x-dev"
+            "dev-dev": "0.2.x-dev",
+            "dev-main": "0.2.x-dev"
         }
     },
     "scripts": {
-        "post-install-cmd": [
-            "@publish-config"
-        ],
-        "post-update-cmd": [
-            "@publish-config"
-        ],
         "checks": "@php bin/checks.php",
         "release": "@php bin/release.php",
         "publish-config": "@php bin/publish-config.php",
-        "lint": "pint",
-        "test:lint": "pint --test",
-        "test:types": "phpstan analyse --ansi",
-        "test:unit": "phpunit --colors=always",
+        "lint": "@php bin/tool.php pint src tests config bin",
+        "test:lint": "@php bin/tool.php pint --test src tests config bin",
+        "test:types": "@php bin/tool.php phpstan analyse --ansi",
+        "test:unit": "@php bin/tool.php phpunit --colors=always",
         "test": [
             "@test:lint",
             "@test:types",

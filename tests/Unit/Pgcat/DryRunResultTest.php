@@ -58,10 +58,21 @@ class DryRunResultTest extends TestCase
         );
     }
 
+    public function test_a_deferred_readers_rehearsal_is_not_a_flip_and_exits_zero(): void
+    {
+        $result = DryRunResult::wouldDeferReaders('readers', 'writer', 'reader_db_1 does not resolve', $this->steps);
+
+        $this->assertSame(DryRunResult::KIND_WOULD_DEFER_READERS, $result->kind());
+        $this->assertFalse($result->wouldFlipHappen(), 'the readers mode would not be applied');
+        $this->assertSame(0, $result->exitCode(), 'deferring is the safe half of the transition');
+        $this->assertStringContainsString('would defer readers (mode=readers)', $result->summary());
+        $this->assertStringContainsString('reader_db_1 does not resolve', $result->reason);
+        $this->assertSame($this->steps, $result->toArray()['steps']);
+    }
+
     public function test_a_rehearsal_a_flip_would_skip_is_not_a_failure_either(): void
     {
         $result = DryRunResult::skipped('readers', 'another flipper instance holds the lock', $this->steps);
-
         $this->assertFalse($result->wouldFlipHappen());
         $this->assertSame(0, $result->exitCode(), 'a flip would skip too — the lock is doing its job');
         $this->assertStringContainsString('a flip would be skipped (mode=readers)', $result->summary());
@@ -99,7 +110,41 @@ class DryRunResultTest extends TestCase
             'reason' => $result->reason,
             'error' => null,
             'steps' => $this->steps,
+            'fatal' => false,
+            'degraded' => false,
+            'cause' => null,
+            'evidence' => [],
         ], $result->toArray());
+    }
+
+    /**
+     * The disposition is the contract a gate reads instead of the sentence: a deferred reader is
+     * safe degradation with the pool it could not reach, a lock is unexercised rather than fatal,
+     * and a broken step is the only fatal rehearsal.
+     */
+    public function test_the_disposition_separates_safe_degradation_from_a_fatal_rehearsal(): void
+    {
+        $deferred = DryRunResult::wouldDeferReaders(
+            'readers',
+            'writer',
+            'reader_db_1 does not resolve',
+            $this->steps,
+            ['reader_db_1'],
+        );
+
+        $this->assertFalse($deferred->fatal());
+        $this->assertTrue($deferred->degraded());
+        $this->assertSame(DryRunResult::CAUSE_READER_ENDPOINT_UNRESOLVED, $deferred->cause());
+        $this->assertSame(['pools' => ['reader_db_1'], 'fallback' => 'writer'], $deferred->evidence());
+
+        $locked = DryRunResult::skipped('readers', 'locked', $this->steps);
+        $this->assertFalse($locked->fatal(), 'a held lock is unexercised, not a refusal');
+        $this->assertSame(DryRunResult::CAUSE_LOCK_HELD, $locked->cause());
+
+        $failed = DryRunResult::failed('readers', 'unservable', $this->steps, 'write_pool_missing', ['pools' => ['writer_db_1']]);
+        $this->assertTrue($failed->fatal());
+        $this->assertSame('write_pool_missing', $failed->cause());
+        $this->assertSame(['pools' => ['writer_db_1']], $failed->evidence());
     }
 
     /**

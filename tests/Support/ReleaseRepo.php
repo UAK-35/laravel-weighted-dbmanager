@@ -71,6 +71,12 @@ final class ReleaseRepo
      * @param string $config the git config handed to every command; a sibling of
      *                       `$root` rather than a file in it, so it is never tracked
      */
+    /** the bare repository `withRemote()` creates, once a test asks for one */
+    private ?string $remote = null;
+
+    /** extra environment for every child this fixture starts, merged over the machine's */
+    private array $env = [];
+
     private function __construct(
         private readonly string $root,
         private readonly string $config,
@@ -102,9 +108,111 @@ final class ReleaseRepo
         return new self($root, $template->config);
     }
 
+    /**
+     * Give this copy a remote to push to: a bare repository beside it, created when it is
+     * asked for rather than with every fixture, because `--push` is the only thing here
+     * that needs one and a caller that never pushes should not pay for a `git init --bare`
+     * on every test.
+     *
+     * Beside the root rather than inside it, for the same reason the config is: inside, it
+     * would be copied and then committed into the fixture; shared between copies, a push
+     * from one test would land in another test's history.
+     */
+    public function withRemote(): self
+    {
+        if ($this->remote !== null) {
+            return $this;
+        }
+
+        $remote = $this->root . '.git-remote';
+
+        if (!mkdir($remote, 0o777, true) && !is_dir($remote)) {
+            throw new RuntimeException("Could not create {$remote}");
+        }
+
+        $this->git('init', '--bare', '--quiet', $remote);
+        $this->git('remote', 'add', 'origin', $remote);
+
+        self::sweep([$remote]);
+
+        $this->remote = $remote;
+
+        return $this;
+    }
+
+    /**
+     * Add environment for the children this fixture starts, over the machine's own.
+     *
+     * This is how a test answers a question the script would otherwise put to GitHub: the
+     * release script asks one, and a test cannot let it reach the network — a suite that
+     * reported on whatever the last push happened to leave behind would be asserting on
+     * GitHub rather than on the rail.
+     *
+     * @param array<string, string> $env
+     */
+    public function withEnv(array $env): self
+    {
+        $this->env = array_merge($this->env, $env);
+
+        return $this;
+    }
+
+    /**
+     * Answer the release script's CI question without a network: point
+     * `RELEASE_CI_COMMAND` at a small script that prints what `gh run list --json …` would
+     * have printed, and exits with the code gh would have exited with.
+     *
+     * The script is PHP and sits beside the root, so one file works on Windows and on Linux
+     * without a shell shim, and it is never part of the tree the release commits. It also
+     * records what it was asked, because "it asked about this commit" is half of what the
+     * rail claims.
+     *
+     * @param string $stdout the JSON a run list would be, or whatever a broken gh would say
+     * @param int    $exit   what gh exits with — non-zero is the "cannot be asked" case
+     * @param string $stderr gh's diagnostics, which the refusal quotes
+     */
+    public function withCiAnswer(string $stdout, int $exit = 0, string $stderr = ''): self
+    {
+        $script = $this->root . '.ci-answer.php';
+        $asked = $this->root . '.ci-asked';
+
+        $fake = "<?php\n\ndeclare(strict_types=1);\n\n"
+            . 'file_put_contents(' . var_export($asked, true) . ', implode(" ", array_slice($argv, 1)));' . "\n\n"
+            . 'fwrite(STDERR, ' . var_export($stderr, true) . ");\n\n"
+            . 'fwrite(STDOUT, ' . var_export($stdout, true) . ");\n\n"
+            . 'exit(' . $exit . ");\n";
+
+        if (file_put_contents($script, $fake) === false) {
+            throw new RuntimeException("Could not write {$script}");
+        }
+
+        self::sweep([$script, $asked]);
+
+        return $this->withEnv([
+            'RELEASE_CI_COMMAND' => '"' . PHP_BINARY . '" "' . $script . '" %SHA%',
+        ]);
+    }
+
+    /** The arguments the fake gh was last asked with — the commit the rail looked up. */
+    public function ciAsked(): string
+    {
+        $contents = @file_get_contents($this->root . '.ci-asked');
+
+        return $contents === false ? '' : trim($contents);
+    }
+
     public function path(string $relative): string
     {
         return $this->root . '/' . $relative;
+    }
+
+    /**
+     * The package directory itself — what a script living in the fixture resolves as its root,
+     * for a test that has to hand the same directory to a reader of its own.
+     */
+    public function root(): string
+    {
+        return $this->root;
     }
 
     public function read(string $relative): string
@@ -130,10 +238,113 @@ final class ReleaseRepo
         }
     }
 
+    /**
+     * Delete a path inside the fixture — a file, or a whole tree with `drop('.git')`.
+     *
+     * A rail is about a state of the tree, so producing the state is half of testing it:
+     * a changelog that is not there, a package that is not a repository, and a file that
+     * cannot be written are all states a move or a chmod produces and no argument does.
+     */
+    public function drop(string $relative): void
+    {
+        self::remove($this->path($relative));
+    }
+
+    /**
+     * Make a file read-only, answering whether this machine could.
+     *
+     * The write failures are asserted by making the write impossible, and on some
+     * environments the read-only bit is not honoured — a suite running as root, or a
+     * filesystem that ignores the mode. A test that cannot produce the state has nothing to
+     * assert about it, so it asks here rather than asserting something else.
+     */
+    public function makeReadOnly(string $relative): bool
+    {
+        @chmod($this->path($relative), 0o444);
+
+        return !is_writable($this->path($relative));
+    }
+
     /** Replace the `## Unreleased` body, for a test that wants a different signal. */
     public function release_notes(string $unreleased): void
     {
         $this->write('CHANGELOG.md', "# Release Notes\n\n## Unreleased\n\n" . $unreleased);
+    }
+
+    /**
+     * Give the fixture a handoff note and commit it — what a release that moves section 3's tag
+     * rows needs to have something to move, and a clean tree to be cut from.
+     *
+     * `null` copies this package's own note rather than laying out a fixture of one, because the
+     * shape a release has to move is *that* note's: the labels section 3 writes, the two-column
+     * rows, and the sentences a version sits inside. A note invented here would agree with itself
+     * about all three, which is the agreement under test.
+     *
+     * A string is written instead, for the states a release is refused in — a row reworded, a row
+     * with no version in it, or one label carried by two rows.
+     */
+    public function withNote(?string $note = null): self
+    {
+        $this->write('HANDOFF.md', $note ?? self::note());
+        $this->commit('docs: the note a release moves');
+
+        // A release reads its own note before it tags, so a fixture with a note and no suite has to
+        // answer that step or every one of these tests would be about the missing vendor directory.
+        // The answer is green unless a test asks for the refusal, which is what `withGuard(1)` does.
+        return $this->withGuard();
+    }
+
+    /**
+     * Answer the note-guard step without an installed suite — the same seam `withCiAnswer()` is for
+     * the CI rail, one step later in the release.
+     *
+     * The guard a real release runs is `HandoffTest`, and this fixture is a package with a note and no
+     * `vendor/` at all: installing composer here to test the release would be a release test about
+     * composer. So the fixture hands the release a script of its own, which records the pending tag it
+     * was told and exits with the verdict the test asked for.
+     *
+     * @param int $exit 0 for a note the guard reads green, non-zero for the refusal
+     */
+    public function withGuard(int $exit = 0): self
+    {
+        $script = $this->root . '.guard.php';
+        $asked = $this->root . '.guard-asked';
+
+        $stub = "<?php\n\ndeclare(strict_types=1);\n\n"
+            . 'file_put_contents(' . var_export($asked, true) . ', (string) getenv(\'HANDOFF_PENDING_TAG\'));' . "\n\n"
+            . ($exit === 0
+                ? ''
+                : 'fwrite(STDERR, "HANDOFF.md says v1.0.0 is the latest tag, and v1.0.1 is — so the lane " . PHP_EOL '
+                    . '. "the note describes has been released past." . PHP_EOL);' . "\n\n")
+            . 'exit(' . $exit . ");\n";
+
+        if (file_put_contents($script, $stub) === false) {
+            throw new RuntimeException("Could not write {$script}");
+        }
+
+        self::sweep([$script, $asked]);
+
+        return $this->withEnv(['HANDOFF_GUARD' => $script]);
+    }
+
+    /** The tag the guard was last told was pending — what the release called it, or nothing. */
+    public function guardAsked(): string
+    {
+        $contents = @file_get_contents($this->root . '.guard-asked');
+
+        return $contents === false ? '' : trim($contents);
+    }
+
+    /** This package's own note, as the bytes on disk: what `withNote()` copies. */
+    public static function note(): string
+    {
+        $note = @file_get_contents(dirname(__DIR__, 2) . '/HANDOFF.md');
+
+        if ($note === false) {
+            throw new RuntimeException('Could not read the package\'s own HANDOFF.md');
+        }
+
+        return $note;
     }
 
     /** Stage everything and commit it, so a signal has something to read. */
@@ -168,7 +379,7 @@ final class ReleaseRepo
      */
     public function restampInventory(string $tag): void
     {
-        foreach (['files.tsv', 'methods.tsv'] as $inventory) {
+        foreach (['files.tsv', 'methods.tsv', 'surface.tsv'] as $inventory) {
             $stamped = (string) preg_replace(
                 '/(describes the tree at ).*$/m',
                 '$1' . $tag,
@@ -191,6 +402,13 @@ final class ReleaseRepo
 
     /**
      * Run the release command, exactly as `composer release` does.
+     *
+     * Most tests that cut a release here pass `--skip-ci`: their fixture is a local
+     * repository with no remote, and the rail about CI asks for two things a local-only
+     * fixture cannot answer — that the commit be the tip of a remote branch, and that the
+     * workflow's run for it have passed. That is the flag's own meaning rather than a check
+     * being waved through, and `CiGateTest` is where the rail itself is exercised, remote
+     * and run and all.
      */
     public function release(string ...$arguments): ReleaseRun
     {
@@ -282,9 +500,12 @@ final class ReleaseRepo
         }
 
         // The real scripts, copied rather than reimplemented: surface.php holds the
-        // symbol reader and the inventory format, inventory.php is what a hand
-        // regeneration runs, and release.php is the thing under test.
-        foreach (['release.php', 'surface.php', 'inventory.php'] as $script) {
+        // symbol reader and the inventory format, weighing.php the four signals and the
+        // weighing both commands share, inventory.php is what a hand regeneration runs,
+        // blame.php answers about one symbol, api.php renders the page the release writes
+        // from the record beside it, entry.php answers what one commit's notes became, and
+        // release.php is the thing under test.
+        foreach (['release.php', 'surface.php', 'weighing.php', 'inventory.php', 'blame.php', 'api.php', 'entry.php'] as $script) {
             if (!copy($package . '/bin/' . $script, $root . '/bin/' . $script)) {
                 throw new RuntimeException("Could not copy bin/{$script}");
             }
@@ -359,13 +580,29 @@ final class ReleaseRepo
      */
     private function exec(array $command): array
     {
-        $descriptors = [1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
+        // All three streams are declared, stdin included, rather than left to be
+        // inherited. With no descriptor 0 the child is handed whatever handle the
+        // *runner* gave this process, and a parallel runner spawns its workers with
+        // pipes of its own. No child of this fixture reads stdin, so the write end of
+        // its pipe is closed as soon as the process exists.
+        $descriptors = [0 => ['pipe', 'r'], 1 => ['pipe', 'w'], 2 => ['pipe', 'w']];
 
-        $process = @proc_open($command, $descriptors, $pipes, $this->root, $this->environment());
+        $pipes = null;
+
+        [$process, $reason] = $this->spawn($command, $descriptors, $pipes);
 
         if (!is_resource($process)) {
-            throw new RuntimeException('Could not start: ' . implode(' ', $command));
+            throw new RuntimeException(sprintf(
+                'Could not start: %s%s',
+                implode(' ', $command),
+                $reason === null ? '' : " — {$reason}",
+            ));
         }
+
+        // The child's stdin is closed rather than left open: it is a pipe this
+        // process holds the write end of, and a child that never reads it must see
+        // the end of its input rather than wait for one that will not come.
+        fclose($pipes[0]);
 
         $output = (string) stream_get_contents($pipes[1]);
         $error = (string) stream_get_contents($pipes[2]);
@@ -374,6 +611,50 @@ final class ReleaseRepo
         fclose($pipes[2]);
 
         return [proc_close($process), $output, $error];
+    }
+
+    /**
+     * One child, and the operating system's own words when it will not be created.
+     *
+     * `@proc_open` failing says only that it could not start; the warning it raises says
+     * why, and a suppressed warning still reaches an error handler, so the reason is read
+     * out here and carried into the exception rather than dropped. "Could not start: git
+     * init …" on its own is a diagnosis nobody can act on; "— CreateProcess failed: The
+     * parameter is incorrect" is one somebody can.
+     *
+     * That reason is the whole reason this is a method. Creating a process can fail without
+     * the command being wrong, and running the suite in parallel is where it happens: at 16
+     * workers of per-test parallelism these fixtures are dozens of freshly created PHP
+     * processes at once, and Windows intermittently refuses one with ERROR_INVALID_PARAMETER
+     * while the identical command succeeds in the worker beside it. Measured, in a worker
+     * that was refusing: the same command is created fine with no environment and with a
+     * subset of one, and refused with the machine's whole environment — and once a worker is
+     * refusing it refuses for that process, not for one attempt. A retry therefore cannot be
+     * the fix, which is why nothing here retries; the environment that is passed is the thing
+     * to settle.
+     *
+     * @param list<string> $command
+     * @param array<int, array{string, string}> $descriptors
+     * @param array<int, resource>|null         $pipes  the child's ends, filled in by proc_open
+     * @return array{0: resource|false, 1: string|null}
+     */
+    private function spawn(array $command, array $descriptors, ?array &$pipes): array
+    {
+        $reason = null;
+
+        set_error_handler(static function (int $severity, string $message) use (&$reason): bool {
+            $reason = $message;
+
+            return true;
+        });
+
+        try {
+            $process = proc_open($command, $descriptors, $pipes, $this->root, $this->environment());
+        } finally {
+            restore_error_handler();
+        }
+
+        return [$process, $process === false ? $reason : null];
     }
 
     /**
@@ -391,7 +672,7 @@ final class ReleaseRepo
             $inherited = [];
         }
 
-        return array_merge($inherited, [
+        return array_merge($inherited, $this->env, [
             'GIT_CONFIG_NOSYSTEM' => '1',
             'GIT_CONFIG_GLOBAL' => $this->config,
             'GIT_AUTHOR_NAME' => self::NAME,
@@ -437,15 +718,27 @@ final class ReleaseRepo
         JSON . "\n";
     }
 
-    private static function thing(): string
+    /**
+     * The one class the fixture ships, and the one config file.
+     *
+     * It carries a constant and a public property on purpose: they are the rows the
+     * inventory witnesses with no tag to diff against, so a fixture without them could
+     * not test the signal that exists for that case. Neither is a method, so the counts
+     * the tests assert (two files, two public methods) do not move with them.
+     */
+    private static function thing(string $class = 'Thing', bool $withVersion = true): string
     {
-        return <<<'PHP'
+        $constant = $withVersion ? "    public const VERSION = '1';\n\n" : '';
+
+        return <<<PHP
         <?php
 
         namespace Fixture;
 
-        class Thing
+        class {$class}
         {
+        {$constant}    public string \$label = 'thing';
+
             public function label(): string
             {
                 return 'thing';
@@ -457,6 +750,54 @@ final class ReleaseRepo
             }
         }
         PHP . "\n";
+    }
+
+    /**
+     * The same class with its constant gone: what a removal looks like on disk, for the
+     * tests about the inventory witnessing one.
+     */
+    public function dropClassConstant(): void
+    {
+        $this->write('src/Thing.php', self::thing(withVersion: false));
+    }
+
+    /**
+     * A config file returning exactly these keys, in the order given.
+     *
+     * Written wholesale rather than added to, so a test about a name two files declare can
+     * say which keys the first file holds without depending on what the fixture happened to
+     * ship. `dropConfigKey()` is the other half of it — a key taken out of one file while
+     * another still declares it, which is the change the surface cannot see.
+     *
+     * @param list<string> $keys
+     */
+    public function writeConfig(array $keys, string $file = 'config/sample.php'): void
+    {
+        $lines = implode('', array_map(
+            static fn (string $key): string => "    '" . $key . "' => true,\n",
+            $keys,
+        ));
+
+        $this->write($file, "<?php\n\nreturn [\n" . $lines . "];\n");
+    }
+
+    /**
+     * A second config file that returns the same key as the first — two files declaring one
+     * name, which is a state the surface can only hold once.
+     */
+    public function duplicateConfigKey(string $key, string $file = 'config/extra.php'): void
+    {
+        $this->write($file, "<?php\n\nreturn [\n    '" . $key . "' => false,\n];\n");
+    }
+
+    /** The config file's keys, which the surface rows cover beside the class members. */
+    public function dropConfigKey(string $key): void
+    {
+        $this->write('config/sample.php', str_replace(
+            "    '" . $key . "' => true,\n",
+            '',
+            $this->read('config/sample.php'),
+        ));
     }
 
     /**
