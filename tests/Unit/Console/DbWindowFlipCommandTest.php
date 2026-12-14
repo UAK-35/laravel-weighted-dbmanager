@@ -89,12 +89,51 @@ final class DbWindowFlipCommandTest extends TestCase
      * inside it, at it, past it — and the command resolves the nearest boundary, so a row that wants
      * "four minutes ago" only has to say so. The lead and the grace the rows are built with are the
      * shipped eight minutes, which is what makes +4 inside the window and -30 past everything.
+     *
+     * WHEN IT IS CALLED IS THE WHOLE POINT
+     *   PHPUnit evaluates a data provider while it *builds* the suite, minutes before the rows run,
+     *   and this class is reached after the whole of `tests/Unit/Console`. A boundary baked in there
+     *   is measured from that moment rather than from the run: `boundary(-4)` written at build time
+     *   is past the eight-minute grace by the time the class executes, so every "inside the window"
+     *   row reports `expired` and does none of the work it exists for. A provider row therefore
+     *   writes the distance as a marker ({@see self::marker()}) and the test body resolves it at the
+     *   moment it calls the command — the same instant the command compares against.
      */
     private static function boundary(int $minutesFromNow): string
     {
         $now = new DateTimeImmutable('now', new DateTimeZone('UTC'));
 
         return $now->modify(($minutesFromNow < 0 ? '' : '+').$minutesFromNow.' minutes')->format('H:i:s');
+    }
+
+    /**
+     * The same distance as a value a provider can hold: `@-4`, `@+30`, `@4`.
+     *
+     * A marker rather than a time so the row keeps saying what it means — four minutes from now —
+     * and the clock reading is taken where it is used. What {@see self::resolveAt()} does not
+     * recognise is left alone, which is what keeps the two rows that pass a literal time
+     * (`10:00:00`, `later`) passing it straight through.
+     */
+    private static function marker(int $minutesFromNow): string
+    {
+        return '@'.($minutesFromNow >= 0 ? '+' : '').$minutesFromNow;
+    }
+
+    /**
+     * The provider's markers, turned into times at the moment the row runs.
+     *
+     * @param array<string, mixed> $options
+     * @return array<string, mixed>
+     */
+    private static function resolveAt(array $options): array
+    {
+        $at = $options['--at'] ?? null;
+
+        if (is_string($at) && preg_match('/^@([+-]\d+)$/', $at, $matches) === 1) {
+            $options['--at'] = self::boundary((int) $matches[1]);
+        }
+
+        return $options;
     }
 
     /**
@@ -107,7 +146,7 @@ final class DbWindowFlipCommandTest extends TestCase
      */
     public static function exitCodeProvider(): array
     {
-        $inside = static fn (string $mode): array => ['--mode' => $mode, '--at' => self::boundary(-4)];
+        $inside = static fn (string $mode): array => ['--mode' => $mode, '--at' => self::marker(-4)];
 
         return [
             // ── refused before anything was read ──────────────────────────────────────
@@ -154,13 +193,13 @@ final class DbWindowFlipCommandTest extends TestCase
 
             // ── a firing outside the task's own window ───────────────────────────────
             'a firing before the lead window' => [
-                'preset' => 'armed', 'options' => ['--mode' => 'readers', '--at' => self::boundary(30)], 'exit' => 0,
+                'preset' => 'armed', 'options' => ['--mode' => 'readers', '--at' => self::marker(30)], 'exit' => 0,
                 'kind' => DbWindowFlipCommand::KIND_EARLY,
                 'line' => "before this task's lead window opens",
                 'absent' => 'answered',
             ],
             'a firing past the boundary and its grace' => [
-                'preset' => 'armed', 'options' => ['--mode' => 'readers', '--at' => self::boundary(-30)], 'exit' => 0,
+                'preset' => 'armed', 'options' => ['--mode' => 'readers', '--at' => self::marker(-30)], 'exit' => 0,
                 'kind' => DbWindowFlipCommand::KIND_EXPIRED,
                 'line' => 'the chance to act is gone',
                 'absent' => 'answered',
@@ -174,7 +213,7 @@ final class DbWindowFlipCommandTest extends TestCase
 
             // ── the probing the task exists for ──────────────────────────────────────
             'inside the lead window and before the boundary: the target is asked and nothing is applied' => [
-                'preset' => 'armed', 'options' => ['--mode' => 'readers', '--at' => self::boundary(4)], 'exit' => 0,
+                'preset' => 'armed', 'options' => ['--mode' => 'readers', '--at' => self::marker(4)], 'exit' => 0,
                 'kind' => DbWindowFlipCommand::KIND_WAITING,
                 'line' => 'probing: the boundary is at',
                 'absent' => 'mode applied',
@@ -236,6 +275,7 @@ final class DbWindowFlipCommandTest extends TestCase
         string $absent,
     ): void {
         $this->layOut($preset);
+        $options = self::resolveAt($options);
 
         $actual = Artisan::call(WindowFlipSchedule::COMMAND, $options);
         $output = Artisan::output();
@@ -267,6 +307,7 @@ final class DbWindowFlipCommandTest extends TestCase
         string $absent,
     ): void {
         $this->layOut($preset);
+        $options = self::resolveAt($options);
 
         $actual = Artisan::call(WindowFlipSchedule::COMMAND, $options + ['--json' => true]);
         $output = Artisan::output();
