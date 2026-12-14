@@ -1108,7 +1108,7 @@ final class HandoffTest extends TestCase
      *   suite green: a push moves the remote and nothing in this checkout. So the remote is asked
      *   directly and the row has to be the tip it answers with.
      *
-     * THE TWO ALLOWANCES, AND WHY THEY ARE NOT LEAKS
+     * THE THREE ALLOWANCES, AND WHY THEY ARE NOT LEAKS
      *   A note is committed before the push that publishes it, so on that commit the row names the
      *   previous tip by construction — there is no note that could name the commit its own push is
      *   about to create. The tip this checkout is standing on is therefore allowed beside the row:
@@ -1119,6 +1119,15 @@ final class HandoffTest extends TestCase
      *   that commit before it tags — and a commit made a moment ago has no run of its own, so the
      *   remote necessarily answers with its parent. Allowing the parent is what lets the release
      *   check the note at all; it is not a widening, because a push two commits back is still red.
+     *
+     *   The third is a `pull_request` run, and it is the same allowance with one more commit in it.
+     *   The ref such a run checks out is a merge of the base branch into the head, so `HEAD` there
+     *   is a merge commit, `HEAD~1` is the *base*, and the tip the remote answers with is the second
+     *   parent — the head branch this checkout was built from. So the set is every commit the
+     *   checkout was built from rather than HEAD and its first parent named twice: a note in flight
+     *   over a checkout that contains the tip describes nothing the world has left, and a tip no
+     *   commit of this run contains is still red.
+     *
      *   Anything else is a remote this note no longer describes — a later push, a colleague's, or a
      *   fetch that reveals one — and is red until the note is re-taken.
      *
@@ -1153,22 +1162,27 @@ final class HandoffTest extends TestCase
         );
 
         $row = trim($resolved['output']);
-        $head = trim(Handoff::git('rev-parse', 'HEAD')['output']);
-        $parent = trim(Handoff::git('rev-parse', 'HEAD~1')['output']);
+
+        // Every commit this checkout was built from — HEAD itself, its first parent (a release cut on
+        // the pushed tip) and, on a `pull_request` run, the head branch the merge ref was built from,
+        // which is the tip the remote answers with.
+        $built = array_values(array_filter(array_map(
+            'trim',
+            explode(' ', trim(Handoff::git('rev-list', '--parents', '-n', '1', 'HEAD')['output'])),
+        )));
 
         self::assertContains(
             $live['sha'],
-            [$row, $head, $parent],
+            array_merge([$row], $built),
             sprintf(
                 "HANDOFF.md line %d names `origin/dev` as %s, and the remote answers %s — none of that commit, "
-                ."this checkout's HEAD (%s), or the commit HEAD was built on (%s). A push has published "
+                .'nor any commit this checkout was built from (%s). A push has published '
                 .'commits section 2 still counts as unpushed, so the note describes a state the world has '
                 .'left; re-take it against %s before anything here is trusted again.',
                 $origin['source'],
                 $origin['sha'],
                 substr($live['sha'], 0, 7),
-                substr($head, 0, 7),
-                substr($parent, 0, 7),
+                implode(', ', array_map(static fn (string $sha): string => substr($sha, 0, 7), $built)),
                 substr($live['sha'], 0, 7),
             ),
         );
